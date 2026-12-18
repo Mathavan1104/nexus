@@ -1,0 +1,29 @@
+{
+  "name": "@nexus/engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": { "nexus-engine": "./src/main.ts" },
+  "scripts": {
+    "start": "node src/main.ts start",
+    "dev": "node --watch src/main.ts start",
+    "demo": "node src/main.ts demo",
+    "status": "node src/main.ts status",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "clean": "rimraf .turbo node_modules"
+  },
+  "dependencies": {
+    "@nexus/config": "workspace:*",
+    "@nexus/core": "workspace:*",
+    "@nexus/db": "workspace:*",
+    "zod": "^3.24.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "eslint": "^9.26.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@nexus/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts",
+    "./raw": "./src/raw/index.ts"
+  },
+  "scripts": {
+    "generate": "prisma generate",
+    "migrate": "prisma migrate dev && node scripts/append-raw-companion.mjs",
+    "migrate:raw": "node scripts/append-raw-companion.mjs",
+    "migrate:deploy": "prisma migrate deploy",
+    "lint": "eslint .",
+    "typecheck": "prisma generate && tsc --noEmit -p tsconfig.json",
+    "test": "prisma generate && vitest run",
+    "clean": "rimraf .turbo node_modules generated *.db *.db-wal *.db-shm"
+  },
+  "dependencies": {
+    "@nexus/core": "workspace:*",
+    "@prisma/adapter-better-sqlite3": "^7.8.0",
+    "@prisma/client": "^7.8.0",
+    "better-sqlite3": "^12.11.1",
+    "zod": "^3.24.3"
+  },
+  "devDependencies": {
+    "@nexus/config": "workspace:*",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.15.3",
+    "eslint": "^9.26.0",
+    "prisma": "^7.8.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

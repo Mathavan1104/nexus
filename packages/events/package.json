@@ -1,0 +1,31 @@
+{
+  "name": "@nexus/events",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./catalog": "./src/catalog.ts",
+    "./name": "./src/name.ts",
+    "./event": "./src/event.ts",
+    "./registry": "./src/registry.ts",
+    "./contract-hash": "./src/contract-hash.ts"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rimraf .turbo node_modules dist"
+  },
+  "dependencies": {
+    "@nexus/core": "workspace:*",
+    "zod": "^3.24.3"
+  },
+  "devDependencies": {
+    "@nexus/config": "workspace:*",
+    "@types/node": "^22.15.3",
+    "eslint": "^9.26.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

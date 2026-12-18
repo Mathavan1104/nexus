@@ -1,0 +1,32 @@
+{
+  "name": "@nexus/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./root": "./src/root.ts",
+    "./trpc": "./src/trpc.ts",
+    "./context": "./src/context.ts"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rimraf .turbo node_modules"
+  },
+  "dependencies": {
+    "@nexus/core": "workspace:*",
+    "@nexus/db": "workspace:*",
+    "@trpc/server": "^11.0.0",
+    "superjson": "^2.2.2",
+    "zod": "^3.24.3"
+  },
+  "devDependencies": {
+    "@nexus/config": "workspace:*",
+    "@types/node": "^22.15.3",
+    "eslint": "^9.26.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

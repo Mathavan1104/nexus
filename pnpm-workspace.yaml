@@ -1,0 +1,24 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  # Spikes are real, runnable evidence for a decision — kept in the workspace so their
+  # tests keep running. When a spike's assumption silently breaks on a dependency
+  # upgrade, we want to hear it from CI, not from production.
+  - 'spikes/*'
+
+# Keep the dependency graph honest: a package may only import what it declares.
+# This is the install-time half of the boundary rule that ESLint enforces at build time
+# (packages/config/boundaries.js) — undeclared deps fail to resolve rather than working
+# by accident through hoisting and breaking later when the hoist order changes.
+hoist: false
+strictPeerDependencies: false
+autoInstallPeers: true
+
+# better-sqlite3 and the ONNX runtime ship native binaries and need their build scripts.
+# Listed explicitly rather than blanket-allowed: a package that wants to run arbitrary
+# code at install time should have to be named.
+onlyBuiltDependencies:
+  - better-sqlite3
+  - esbuild
+  - '@prisma/engines'
+  - prisma

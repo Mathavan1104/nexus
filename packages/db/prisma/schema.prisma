@@ -1,0 +1,1446 @@
+// NEXUS schema — implements docs/03-database-design.md and docs/CONTRACTS.md.
+//
+// Scope: M0 item 3 (Identity, kernel tables, knowledge graph, node registry) plus `Note`
+// as the exemplar content entity that exercises the node-backed invariant and FTS sync.
+// The remaining bounded contexts (Execution, Cognitive, Business, Learning, Health,
+// Decision, Memory, AI/Ops) land in M0 item 4 — the mechanism they all rely on is here.
+//
+// Conventions (doc 03 §1):
+//   - ids are cuid2 TEXT, generated in the repository layer (CONTRACTS C1). The four
+//     append-only stream tables use INTEGER AUTOINCREMENT because consumers page them by
+//     cursor and ordering IS the contract.
+//   - no Prisma `enum` on SQLite: enum columns are String, with the TypeScript union in
+//     packages/core as source of truth and a CHECK constraint in raw SQL as defence in
+//     depth (§4.4).
+//   - no Prisma `Json` on SQLite: JSON columns are String, Zod-parsed at the boundary.
+//   - money: business amounts are integer minor units + currency; LLM cost is integer
+//     micro-USD (CONTRACTS C2). Never floats, never cents for model spend.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+
+  // Prisma's ESM output defaults to extensionless relative imports, which assume a
+  // bundler or TypeScript-style resolution. NEXUS runs its TypeScript directly under
+  // Node (no build step), and Node's ESM resolver requires a real filename — so ask the
+  // generator for explicit `.ts` extensions, matching the rest of the codebase.
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+// ---------------------------------------------------------------------------
+// 3.1 Identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id             String    @id
+  displayName    String
+  email          String? // local profile field only — nothing is ever sent anywhere
+  passphraseHash String? // argon2id; null = no lock configured (ADR-008)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  sessions       Session[]
+
+  @@map("user")
+}
+
+model Workspace {
+  id        String   @id
+  name      String
+  kind      String // 'personal' | 'business'
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("workspace")
+}
+
+model Session {
+  id         String   @id
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String   @unique // sha256 of the cookie token — the raw token is never stored
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  expiresAt  DateTime
+
+  @@index([expiresAt]) // hot: expiry sweep job
+  @@map("session")
+}
+
+model Setting {
+  id          String   @id
+  workspaceId String
+  key         String // key registry + per-key Zod schema in packages/core
+  valueJson   String
+  version     Int      @default(0) // optimistic concurrency (06 §3)
+  updatedAt   DateTime @updatedAt
+
+  @@unique([workspaceId, key]) // hot: point lookup. KV over a wide table so new settings
+  @@map("setting") //             need no migration; safety lives in Zod.
+}
+
+// ---------------------------------------------------------------------------
+// Kernel tables (CONTRACTS C11) — owned by the runtime, not by a bounded context.
+// They carry no workspaceId: they describe the installation, not a tenant's data.
+// ---------------------------------------------------------------------------
+
+model Secret {
+  key        String   @id // 'llm.apiKey.anthropic', 'llm.apiKey.openai'
+  ciphertext Bytes // AES-256-GCM. The KEK lives in the OS keychain, never in this file.
+  iv         Bytes
+  authTag    Bytes
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("secret")
+}
+
+model SecretGrant {
+  id           String    @id // sealed-KEK handoff web → engine (02 §13). The engine never
+  enginePubKey String //       reads the keychain itself; web seals the KEK to the
+  sealedKek    Bytes //        engine's ephemeral public key at boot.
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([expiresAt])
+  @@map("secret_grant")
+}
+
+model EngineHeartbeat {
+  id              Int      @id @default(1) // single row; CHECK (id = 1) in raw SQL
+  pid             Int
+  bootedAt        DateTime
+  beatAt          DateTime // written every 10 s. >30 s stale ⇒ the SystemChip says
+  ephemeralPubKey String //   "engine down" and proactive features degrade honestly
+  version         String //   rather than just going quiet.
+
+  @@map("engine_heartbeat")
+}
+
+model AppMeta {
+  key       String   @id // 'schemaVersion' | 'installId' | 'firstRunCompletedAt'
+  valueJson String
+  updatedAt DateTime @updatedAt
+
+  @@map("app_meta")
+}
+
+// ---------------------------------------------------------------------------
+// 3.2 Knowledge graph — the node registry (doc 03 §2, shape 3: hybrid)
+//
+// Node holds exactly what graph-wide operations need; each entity table holds typed
+// domain fields and shares its primary key with its Node row. Edges FK to one table, so
+// integrity holds and one index pair serves all traversal; FTS and embeddings attach at
+// a single point; the Insight contract is one relation for every entity type.
+// ---------------------------------------------------------------------------
+
+model Node {
+  id            String    @id // shared with the backing entity row
+  workspaceId   String
+  type          String // NodeType union (doc 03 §2); CHECK in raw SQL
+  title         String // canonical display name for every entity type, so lists, search
+  importance    Int       @default(0) // results and the graph canvas render from Node
+  lastTouchedAt DateTime  @default(now()) // alone, without per-type joins
+  version       Int       @default(0) // optimistic concurrency (06 §3)
+  deletedAt     DateTime? // soft delete for all node-backed types (§1.4)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  outgoing    Edge[]           @relation("EdgeSource")
+  incoming    Edge[]           @relation("EdgeTarget")
+  collections CollectionItem[]
+  collection  Collection?
+  note        Note?
+  client      Client?
+  concept     Concept?
+  conversation Conversation?
+  deal        Deal?
+  decision    Decision?
+  goal        Goal?
+  habitDef    HabitDef?
+  insight     Insight?
+  invoice     Invoice?
+  learningPath LearningPath?
+  milestone   Milestone?
+  offer       Offer?
+  project     Project?
+  semanticMemory SemanticMemory?
+  task        Task?
+
+  @@index([workspaceId, type, deletedAt]) // hot: typed listings ("all active clients")
+  @@index([workspaceId, deletedAt, lastTouchedAt]) // hot: recency feeds, staleness decay
+  @@map("node")
+}
+
+model Edge {
+  id          String   @id
+  workspaceId String
+  sourceId    String
+  source      Node     @relation("EdgeSource", fields: [sourceId], references: [id], onDelete: Cascade)
+  targetId    String
+  target      Node     @relation("EdgeTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  kind        String // CONTRACTS C3 — the nine canonical kinds. 'blocked_by' is the
+  weight      Float    @default(0.5) //   inverse of 'blocks' and is never stored; the
+  origin      String //                   edge_bidir view unions the transpose instead.
+  status      String   @default("confirmed") // 'proposed'|'confirmed'|'rejected' —
+  createdAt   DateTime @default(now()) //        machine-suggested edges stay 'proposed'
+  updatedAt   DateTime @updatedAt //             until a human accepts them
+
+  @@unique([sourceId, targetId, kind]) // idempotent enrichment: re-linking is an upsert
+  @@index([sourceId]) // hot: traversal — SQLite's OR-optimization uses this pair
+  @@index([targetId]) // hot: reverse traversal ("what links here")
+  @@index([workspaceId, status, kind]) // hot: proposed-edge review queue
+  @@map("edge")
+}
+
+model Collection {
+  id            String   @id
+  node          Node     @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId   String
+  descriptionMd String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  items CollectionItem[]
+
+  @@map("collection")
+}
+
+model CollectionItem {
+  id           String     @id
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  nodeId       String
+  nodeRef      Node       @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  position     Int // manual ordering — the reason this is not an Edge
+  createdAt    DateTime   @default(now())
+
+  @@unique([collectionId, nodeId])
+  @@index([collectionId, position]) // hot: ordered collection render
+  @@map("collection_item")
+}
+
+// ---------------------------------------------------------------------------
+// 3.3 Content entities (exemplar) — node-backed: title and soft-delete live on Node,
+// body text is mirrored into FTS by triggers and embedded by enrichment jobs.
+// ---------------------------------------------------------------------------
+
+model Note {
+  id          String   @id
+  node        Node     @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId String
+  body        String // markdown source of truth
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("note")
+}
+
+// ---------------------------------------------------------------------------
+// 5. Event store — the outbox (ADR-006). Doubles as the user-visible timeline and the
+// audit log: one mechanism, three features.
+// ---------------------------------------------------------------------------
+
+model EventStore {
+  seq           Int       @id @default(autoincrement()) // CONTRACTS C1 exception:
+  id            String    @unique //  monotonic, never reused even after retention deletes,
+  workspaceId   String //             so provenance refs stay unambiguous forever
+  type          String // 'execution.task.completed@1' (CONTRACTS C5)
+  version       Int       @default(1)
+  payloadJson   String
+  occurredAt    DateTime  @default(now())
+  actorType     String // 'user' | 'system' | 'agent'
+  correlationId String?
+  causationId   String? // the event id that caused this one — provenance chains
+  dispatchedAt  DateTime? // outbox watermark; partial index in raw SQL
+
+  @@index([workspaceId, type, occurredAt]) // hot: entity timelines, per-type reads
+  @@map("event_store")
+}
+
+// ---------------------------------------------------------------------------
+// 3.4 Execution — goals, projects, milestones, tasks and the time they consume.
+// Goal/Project/Milestone/Task are node-backed (§2): title and soft-delete live on Node.
+// ---------------------------------------------------------------------------
+
+model Goal {
+  id                String    @id
+  node              Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId       String
+  status            String // FSM (02 §10): 'draft'|'active'|'paused'|'achieved'
+  //                             |'abandoned' — 'abandoned', not 'dropped'
+  version           Int       @default(0) // optimistic concurrency (06 §3)
+  horizon           String // 'quarter' | 'year' | 'long_term'
+  successCriteriaMd String?
+  targetDate        DateTime?
+  achievedAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  projects Project[]
+
+  @@index([workspaceId, status]) // hot: active-goal set — read by every priority calc
+  @@map("goal")
+}
+
+model Project {
+  id          String    @id
+  node        Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId String
+  goalId      String?
+  goal        Goal?     @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  status      String // FSM (02 §10): 'proposed'|'active'|'paused'|'done'
+  //                       |'cancelled' — 'proposed' is the entry state, so a
+  //                       Planner-agent proposal is a real Project awaiting
+  //                       ACCEPT rather than a separate proposal entity
+  version     Int       @default(0) // optimistic concurrency (06 §3)
+  targetDate  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  milestones Milestone[]
+  tasks      Task[]
+
+  @@index([workspaceId, status]) // hot: active project boards
+  @@index([goalId]) // hot: goal → project rollup
+  @@map("project")
+}
+
+model Milestone {
+  id          String    @id
+  node        Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId String
+  projectId   String
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  status      String // 'planned' | 'active' | 'done' | 'dropped'
+  dueAt       DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([projectId, dueAt]) // hot: project timeline render
+  @@map("milestone")
+}
+
+model Task {
+  id              String    @id
+  node            Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId     String
+  projectId       String?
+  project         Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  milestoneId     String?
+  status          String // FSM (CONTRACTS C4): 'backlog'|'planned'|'active'
+  //                          |'blocked'|'review'|'done'|'dropped'
+  //                          'blocked' is entered automatically when a dependency
+  //                          is added (02 §7 execution.task.blocked@1) and left
+  //                          by the execution.cascade-unblock job (02 §6 step 6).
+  //                          Without it the whole dependency feature has nowhere
+  //                          to store its state.
+  version         Int       @default(0) // optimistic concurrency (CONTRACTS C1 / 06 §3):
+  //                                       UPDATE ... SET version = version + 1
+  //                                       WHERE id = ? AND version = ?
+  //                                       → 0 rows ⇒ CONFLICT_VERSION
+  dueAt           DateTime?
+  estimateMinutes Int?
+  actualMinutes   Int? // accumulated from TimeBlocks — estimate calibration data
+  priorityScore   Float     @default(0) // denormalized current blend (floor+refinement);
+  //                                       full term breakdown lives in
+  //                                       InsightScore/ScoreHistory
+  recurringTaskId String?
+  blockedAt       DateTime? // when it entered 'blocked' — feeds slippage prediction
+  completedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  blockedBy TaskDependency[] @relation("Dependent")
+  blocks    TaskDependency[] @relation("Blocker")
+
+  @@index([workspaceId, status, priorityScore]) // hot: THE query — ranked today/board lists
+  @@index([workspaceId, dueAt]) // hot: deadline-urgency ramp recomputes
+  @@index([projectId, status]) // hot: project progress rollups
+  @@map("task")
+}
+
+model TaskDependency {
+  id          String   @id
+  taskId      String // the dependent
+  task        Task     @relation("Dependent", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOnId String // the blocker
+  dependsOn   Task     @relation("Blocker", fields: [dependsOnId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@unique([taskId, dependsOnId])
+  @@index([dependsOnId]) // hot: "what does finishing this unblock" —
+  //                        dependency-criticality term of the priority formula
+  @@map("task_dependency") // cycle check: recursive CTE in the service layer, pre-insert
+}
+
+model RecurringTask {
+  id              String    @id // not node-backed — the generated Task instances are
+  workspaceId     String
+  title           String
+  projectId       String?
+  scheduleJson    String // Zod RecurrenceSpec: {freq, interval, byWeekday, at}
+  //                        first-party — no RFC-5545 lib, our needs are flat
+  active          Boolean   @default(true)
+  nextAt          DateTime
+  lastGeneratedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([workspaceId, active, nextAt]) // hot: engine tick "what is due to generate"
+  @@map("recurring_task")
+}
+
+model TimeBlock {
+  id           String   @id
+  workspaceId  String
+  taskId       String?
+  kind         String // 'focus' | 'meeting' | 'break' | 'review'
+  source       String // 'planned' (by briefing/user) | 'logged' (telemetry)
+  startAt      DateTime
+  endAt        DateTime
+  focusQuality Int? // 1–5 self-report on session close
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([workspaceId, startAt]) // hot: day/week calendar render, session telemetry scans
+  @@index([taskId]) // hot: actualMinutes accumulation per task
+  @@map("time_block")
+}
+
+// ---------------------------------------------------------------------------
+// 3.5 Cognitive — time-series/log rows, NOT node-backed (doc 03 §2: samples and
+// snapshots are never link targets, so making them nodes would flood the graph).
+// Append-only: no updatedAt (§1.3), no deletedAt — retention policy instead (§7.2).
+// ---------------------------------------------------------------------------
+
+model CognitiveStateSnapshot {
+  id                String   @id // written by scheduled engine job, ~2–4/day
+  workspaceId       String
+  capturedAt        DateTime
+  mentalEnergy      Float // all indices 0–1
+  focusCapacity     Float
+  decisionFatigue   Float
+  burnoutRisk       Float
+  deepWorkReadiness Float
+  confidence        Float // honesty: displayed with every index (principle 10)
+  algoVersion       String // ADR-019 reproducibility
+  inputsJson        String // input snapshot (sample ids + values) for provenance
+  createdAt         DateTime @default(now())
+
+  @@index([workspaceId, capturedAt]) // hot: "latest snapshot" (DESC limit 1) + trend charts
+  @@map("cognitive_state_snapshot")
+}
+
+model SignalSample {
+  id             String   @id // atomic raw signals the snapshots are computed FROM
+  workspaceId    String
+  kind           String // 'energy_report'|'mood_report'|'stress_report'|
+  //                        'focus_session'|'task_switch'|'review_latency'
+  value          Float
+  occurredAt     DateTime
+  sourceEventSeq Int? // provenance: the event that carried this signal. Int, not BigInt:
+  //                     this points at event_store.seq, which CONTRACTS C1 fixes as
+  //                     INTEGER AUTOINCREMENT and EventStore already models as Int.
+  createdAt      DateTime @default(now())
+
+  @@index([workspaceId, kind, occurredAt]) // hot: per-kind time-series reads (EWMA windows)
+  @@map("signal_sample")
+}
+
+// ---------------------------------------------------------------------------
+// 3.6 Business — the pipeline entity is Deal, not Lead (CONTRACTS C4). All business
+// money is integer minor currency units paired with an explicit currency (C2); a runway
+// figure summed across mixed currencies without one is silently wrong.
+// ---------------------------------------------------------------------------
+
+model BusinessProfile {
+  id                    String   @id
+  workspaceId           String   @unique // one business model per workspace
+  name                  String
+  model                 String // 'service' | 'product' | 'hybrid'
+  currency              String   @default("USD")
+  monthlyFixedCostMinor Int      @default(0) // runway floor input (CONTRACTS C2: minor units)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@map("business_profile")
+}
+
+model MetricSeries {
+  id          String   @id
+  workspaceId String
+  key         String // 'revenue'|'expenses'|'mrr'|'runway_months'|'leads'|...
+  name        String
+  unit        String // 'minor' | 'count' | 'months' | 'percent' — 'minor' is minor
+  aggregation String //   currency units (CONTRACTS C2), never 'cents': the unit label
+  createdAt   DateTime @default(now()) // must hold for non-2-decimal currencies too.
+  //                      aggregation: 'sum' | 'avg' | 'last' — how points roll up
+
+  points MetricPoint[]
+
+  @@unique([workspaceId, key])
+  @@map("metric_series")
+}
+
+model MetricPoint {
+  id        String       @id
+  seriesId  String
+  series    MetricSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  date      DateTime // day grain, midnight UTC
+  value     Float // derived chart sample, not a money field of record — the ledger
+  createdAt DateTime     @default(now()) // (Entry) holds authoritative integer amounts
+
+  @@unique([seriesId, date]) // hot: doubles as range index (leading seriesId) for
+  @@map("metric_point") //        chart scans; unique makes recomputes idempotent upserts
+}
+
+model Client {
+  id          String    @id
+  node        Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId String
+  companyId   String?
+  status      String // FSM (CONTRACTS C4): 'lead'|'active'|'dormant'|'churned'
+  //                     transitions: qualify/activate/mark_dormant/
+  //                     mark_churned/reactivate (06 §5.7)
+  version     Int       @default(0) // optimistic concurrency (06 §3)
+  startedAt   DateTime?
+  mrrMinor    Int? // CONTRACTS C2: minor units + currency, never floats
+  currency    String    @default("USD")
+  lastTouchAt DateTime? // bumped by meeting notes / logged interactions
+  healthScore Int? // 0–100 denormalized floor score
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  deals        Deal[]
+  interactions Interaction[]
+
+  @@index([workspaceId, status, lastTouchAt]) // hot: the "Northgate gone quiet" cadence scan
+  @@map("client")
+}
+
+// CONTRACTS C4: the pipeline entity is Deal, not Lead. Docs 02 §4.5, 06 §5.7 and 07 §5.7
+// all specify Deal with a stage FSM; `Lead` survives only as Client's first status.
+model Deal {
+  id           String    @id
+  node         Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId  String
+  clientId     String?
+  client       Client?   @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  offerId      String?
+  stage        String // FSM (CONTRACTS C4): 'lead'|'qualify'|'propose'
+  //                      |'negotiate'|'won'|'lost'
+  version      Int       @default(0)
+  valueMinor   Int?
+  currency     String    @default("USD")
+  probability  Float? // user estimate — Brier-scored via the calibration
+  //                      record (04 §6); this is how NEXUS learns whether
+  //                      the user's "70% sure" actually means 70%
+  source       String? // free text ('referral', 'content') — no integrations
+  nextActionAt DateTime?
+  closedAt     DateTime?
+  lostReason   String? // required on → 'lost'; feeds the pattern miner
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([workspaceId, stage, nextActionAt]) // hot: pipeline board + overdue-follow-up flag scan
+  @@index([clientId])
+  @@map("deal")
+}
+
+model Interaction {
+  id          String   @id // 06 §5.7 command.logInteraction → { interactionId }
+  workspaceId String
+  clientId    String?
+  client      Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  dealId      String?
+  kind        String // 'meeting'|'call'|'message'|'note' — logged by hand,
+  //                    since there is no email/calendar integration
+  occurredAt  DateTime
+  summaryMd   String?
+  nodeId      String? // link to the MeetingNote that recorded it
+  createdAt   DateTime @default(now())
+
+  @@index([clientId, occurredAt]) // hot: client timeline + last-touch recompute
+  @@map("interaction")
+}
+
+model Offer {
+  id            String   @id
+  node          Node     @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId   String
+  kind          String // 'retainer' | 'project' | 'product'
+  priceMinor    Int
+  currency      String   @default("USD")
+  active        Boolean  @default(true)
+  descriptionMd String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("offer")
+}
+
+model Invoice {
+  id          String    @id // 02 §4.5 CreateInvoice/MarkInvoicePaid;
+  node        Node      @relation(fields: [id], references: [id], onDelete: Cascade) // node-backed per §2
+  workspaceId String //     business.invoice.paid@1
+  clientId    String?
+  dealId      String?
+  number      String // user-assigned; unique per workspace
+  status      String // FSM (CONTRACTS C4): 'draft'|'sent'|'paid'
+  //                     |'overdue'|'void'
+  version     Int       @default(0)
+  amountMinor Int
+  currency    String    @default("USD")
+  issuedAt    DateTime?
+  dueAt       DateTime?
+  paidAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, status, dueAt]) // hot: overdue scan — a top runway-risk signal
+  @@map("invoice")
+}
+
+// One ledger table with a `kind`, not separate revenue/expense tables (06 §5.7
+// command.createEntry takes kind: 'transaction'|'invoice'). Cash-flow and runway math
+// scan a single chronological ledger; two tables would force a UNION on the hottest
+// query in the Business module and make sign handling a per-call-site decision.
+model Entry {
+  id          String   @id
+  workspaceId String
+  kind        String // 'revenue' | 'expense'
+  occurredAt  DateTime
+  amountMinor Int // always positive; `kind` carries the sign
+  currency    String   @default("USD")
+  clientId    String?
+  offerId     String?
+  invoiceId   String?
+  category    String?
+  vendor      String? // expenses only
+  recurring   Boolean  @default(false) // recurring expenses feed the runway forecast
+  source      String // 'manual' | 'import'
+  importBatch String? // CSV batch id — enables batch undo
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([workspaceId, occurredAt]) // hot: cash-flow trend + rollup jobs (range scans)
+  @@index([workspaceId, kind, occurredAt]) // hot: revenue-only / burn-only series
+  @@index([clientId, occurredAt]) // hot: per-client LTV
+  @@map("entry")
+}
+
+// ---------------------------------------------------------------------------
+// 3.7 Learning — concepts, mastery decay, and the FSRS-lite review scheduler.
+//
+// The retention model is e^(-t/S): a concept's mastery decays with time since its last
+// successful review, and stability S is what each correct review buys. Cards carry
+// stability/difficulty state (CONTRACTS C9 — FSRS-lite over four grades), NOT an SM-2
+// ease factor: under the 0–3 scale, SM-2's `grade >= 3` pass test would score every
+// "good" answer (grade 2) as a lapse and silently reset the user's whole schedule.
+// ---------------------------------------------------------------------------
+
+model Concept {
+  id           String   @id // Node.title = concept name
+  node         Node     @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId  String
+  definitionMd String?
+  domain       String? // free-text taxonomy ('ml', 'pricing')
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  mastery    ConceptMastery?
+  flashcards Flashcard[]
+
+  @@map("concept") // prerequisite structure = 'derived_from' edges
+}
+
+model ConceptMastery {
+  id                String    @id
+  workspaceId       String
+  conceptId         String    @unique
+  concept           Concept   @relation(fields: [conceptId], references: [id], onDelete: Cascade)
+  stability         Float     @default(1) // S in retention = e^(-t/S), days; grows per success
+  retentionStrength Float     @default(0) // cached e^(-t/S) refreshed by nightly job — makes
+  lastReviewedAt    DateTime? //             "weak concepts" an indexed read, not a computation
+  reviewCount       Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([workspaceId, retentionStrength]) // hot: "weak concepts glow" graph overlay + reports
+  @@map("concept_mastery")
+}
+
+model Flashcard {
+  id           String    @id // not node-backed — belongs to its Concept
+  workspaceId  String
+  conceptId    String?
+  concept      Concept?  @relation(fields: [conceptId], references: [id], onDelete: SetNull)
+  front        String
+  back         String
+  status       String    @default("draft") // 'draft' (awaiting user approval) | 'active' | 'suspended'
+  stability    Float     @default(1) // FSRS-lite state (CONTRACTS C9), in days: again x0.5,
+  difficulty   Float     @default(0.3) //  hard x1.2, good x2.5, easy x4.0. difficulty moves
+  intervalDays Float     @default(0) //    +0.15/+0.05/0/-0.10 and is clamped to [0,1].
+  dueAt        DateTime? //                due = now + stability days, jittered +/-5% so a bulk
+  reps         Int       @default(0) //    import does not collapse into a synchronized
+  lapses       Int       @default(0) //    review avalanche months later.
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  reviews ReviewLog[]
+
+  @@index([workspaceId, status, dueAt]) // hot: THE due-queue query (status='active', dueAt<=now)
+  @@map("flashcard")
+}
+
+model ReviewLog {
+  id                 String    @id // append-only SRS audit trail
+  workspaceId        String
+  flashcardId        String
+  flashcard          Flashcard @relation(fields: [flashcardId], references: [id], onDelete: Cascade)
+  reviewedAt         DateTime
+  grade              Int // 0–3 (again/hard/good/easy) — CONTRACTS C9, bound to keys 1 2 3 4
+  answerMs           Int? // feeds Cognitive OS attention estimate
+  intervalBeforeDays Float
+  intervalAfterDays  Float
+  stabilityBefore    Float // FSRS-lite state captured either side of the grade, so the
+  stabilityAfter     Float //   scheduler can be re-fitted and calibration re-run offline
+  difficultyBefore   Float //   against real history rather than re-derived from intervals
+  difficultyAfter    Float
+
+  @@index([flashcardId, reviewedAt]) // hot: per-card history for scheduler + calibration
+  @@index([workspaceId, reviewedAt]) // hot: daily rollups + Retention Lift metric
+  @@map("review_log")
+}
+
+model LearningPath {
+  id          String   @id
+  node        Node     @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId String
+  targetSkill String
+  status      String // 'active' | 'completed' | 'paused' | 'abandoned'
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  steps LearningPathStep[]
+
+  @@map("learning_path")
+}
+
+model LearningPathStep {
+  id          String       @id
+  workspaceId String // §1.2: tenancy column on every domain table, even where derivable
+  pathId      String
+  path        LearningPath @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  conceptId   String
+  position    Int // concept-dependency ordering
+  status      String       @default("pending") // 'pending' | 'in_progress' | 'done'
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@unique([pathId, position]) // hot: ordered path render
+  @@map("learning_path_step")
+}
+
+// ---------------------------------------------------------------------------
+// 3.8 Health
+// ---------------------------------------------------------------------------
+
+model HealthMetric {
+  id            String   @id // definition row: 'sleep_hours', 'sleep_quality', ...
+  workspaceId   String
+  key           String
+  name          String
+  unit          String // 'hours' | 'scale_1_5' | 'minutes' | 'kg' | 'count'
+  goodDirection String // 'up' | 'down' — lets correlation reports phrase honestly
+  createdAt     DateTime @default(now())
+
+  samples HealthSample[]
+
+  @@unique([workspaceId, key])
+  @@map("health_metric")
+}
+
+model HealthSample {
+  id          String       @id
+  workspaceId String
+  metricId    String
+  metric      HealthMetric @relation(fields: [metricId], references: [id], onDelete: Cascade)
+  date        DateTime // day grain — manual capture is daily by design
+  value       Float
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@unique([metricId, date]) // hot: idempotent Evening-Review upsert + range scans
+  @@map("health_sample")
+}
+
+model HabitDef {
+  id            String   @id
+  node          Node     @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId   String
+  schedule      String // 'daily' | 'weekly'
+  status        String   @default("active") // FSM (CONTRACTS C4, 02 §10): 'draft'|'active'|'paused'|'retired'
+  version       Int      @default(0) //        — streak state is data, not FSM state.
+  targetPerWeek Int      @default(7) //        version: optimistic concurrency (06 §3)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  logs HabitLog[]
+
+  @@index([workspaceId, status]) // hot: today's habit checklist
+  @@map("habit_def")
+}
+
+model HabitLog {
+  id          String   @id
+  workspaceId String
+  habitId     String
+  habit       HabitDef @relation(fields: [habitId], references: [id], onDelete: Cascade)
+  date        DateTime // day grain
+  done        Boolean
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@unique([habitId, date]) // hot: streak computation = ordered scan of this index
+  @@map("habit_log")
+}
+
+model MoodLog {
+  id          String   @id
+  workspaceId String
+  date        DateTime // day grain — from the Evening Review
+  mood        Int // 1–5
+  energy      Int // 1–5
+  stress      Int // 1–5
+  note        String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([workspaceId, date]) // hot: one row/day; correlation jobs scan the range
+  @@map("mood_log")
+}
+
+// ---------------------------------------------------------------------------
+// 3.9 Decision
+// ---------------------------------------------------------------------------
+
+model Decision {
+  id             String    @id
+  node           Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId    String
+  contextMd      String
+  status         String // FSM (02 §10): 'draft'|'open'|'decided'
+  //                       |'outcome_pending'|'closed'|'abandoned'
+  //                     'outcome_pending' is entered automatically at
+  //                       reviewByAt — this is what makes calibration
+  //                       possible: NEXUS comes back and asks how it went
+  version        Int       @default(0) // optimistic concurrency (06 §3)
+  decidedAt      DateTime?
+  reviewByAt     DateTime? // outcome follow-up trigger date
+  chosenOptionId String? // no FK — avoids relation cycle; integrity in service layer
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  options DecisionOption[]
+  outcome DecisionOutcome?
+
+  @@index([workspaceId, status, reviewByAt]) // hot: follow-up sweep ("decided, reviewBy <= today")
+  @@map("decision")
+}
+
+model DecisionOption {
+  id                 String   @id
+  decisionId         String
+  decision           Decision @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  label              String
+  scenariosJson      String // [{outcome, probability, impactMinor|impactText}] Zod
+  expectedValueMinor Int // Σ(p × impact) — recomputed on scenario edit. CONTRACTS C2:
+  currency           String   @default("USD") //   minor units + currency, never a float for money
+  timeCostHours      Float    @default(0)
+  riskScore          Int      @default(0) // 0–100
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([decisionId]) // hot: options render with parent
+  @@map("decision_option")
+}
+
+model DecisionOutcome {
+  id               String   @id
+  decisionId       String   @unique
+  decision         Decision @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  recordedAt       DateTime
+  verdict          String // 'better' | 'as_expected' | 'worse'
+  actualImpactJson String?
+  lessonsMd        String?
+  brier            Float? // (statedProb − realized)² — calibration curve input
+  createdAt        DateTime @default(now())
+
+  @@map("decision_outcome")
+}
+
+// ---------------------------------------------------------------------------
+// 3.10 Memory — ADR-012: memories live IN the graph, and every one of them is
+// traceable to the events that produced it, so a wrong memory can be corrected at
+// the root rather than patched where it surfaced.
+// ---------------------------------------------------------------------------
+
+model SemanticMemory {
+  id               String   @id // node-backed: memories live IN the graph (ADR-012)
+  node             Node     @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId      String
+  statement        String // "User prefers deep work before 11:00"
+  kind             String // 'fact' | 'preference' | 'belief' | 'constraint'
+  confidence       Float // decays: c(t) = c₀ · 0.5^(Δdays / halfLifeDays)
+  halfLifeDays     Float    @default(90) // reinforcement resets lastReinforcedAt, bumps c₀
+  lastReinforcedAt DateTime
+  status           String   @default("active") // 'active' | 'superseded' | 'retracted'
+  supersededById   String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  provenance MemoryProvenance[]
+
+  @@index([workspaceId, status, confidence]) // hot: retrieval prefilter + consolidation sweeps
+  @@map("semantic_memory")
+}
+
+model MemoryProvenance {
+  id        String         @id
+  memoryId  String
+  memory    SemanticMemory @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+  eventSeq  Int // references event_store.seq (no Prisma FK across the stream
+  createdAt DateTime       @default(now()) // PK by design — event rows can be compacted, §7.2)
+
+  @@unique([memoryId, eventSeq])
+  @@index([eventSeq]) // hot: reverse cascade — "entity purged → which memories
+  @@map("memory_provenance") //   derive from its events" (§1.4)
+}
+
+model ProceduralPattern {
+  id               String   @id
+  workspaceId      String
+  kind             String // 'chronotype'|'estimate_bias'|'recurring_blocker'|'seasonal'
+  statement        String // human-readable: "deep work best 09:00–11:00"
+  paramsJson       String // machine-usable parameters for the planner
+  confidence       Float
+  observationCount Int      @default(1)
+  firstObservedAt  DateTime
+  lastObservedAt   DateTime
+  algoVersion      String
+  status           String   @default("active") // 'active' | 'retired'
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([workspaceId, kind, status]) // hot: planner reads active patterns by kind
+  @@map("procedural_pattern")
+}
+
+model EpisodeSummary {
+  id          String   @id
+  workspaceId String
+  grain       String // 'day' | 'week' | 'month'
+  periodStart DateTime
+  periodEnd   DateTime
+  summaryMd   String // LLM-written; survives event compaction (§7.2)
+  eventCount  Int
+  modelCallId String?
+  createdAt   DateTime @default(now())
+
+  @@unique([workspaceId, grain, periodStart]) // hot: idempotent nightly job + timeline reads
+  @@map("episode_summary")
+}
+
+// ---------------------------------------------------------------------------
+// 3.11 AI / Ops — jobs, agent runs, LLM spend, insights, briefings, chat, audit.
+// EventStore (the outbox, §5) is defined above and is not repeated here.
+// ---------------------------------------------------------------------------
+
+model Job {
+  id             String    @id
+  workspaceId    String // CONTRACTS C4 / 02 §8 — job is workspace-owned
+  type           String // handler key; payload Zod schema per type
+  payloadJson    String
+  status         String // FSM (CONTRACTS C4): 'pending'|'running'|'succeeded'
+  //                       |'failed'|'quarantined'|'cancelled'
+  //                     NB: no 'claimed' state — the atomic claim
+  //                       (UPDATE...RETURNING) goes pending→running in one
+  //                       statement, so 'claimed' is never observable.
+  priority       Int       @default(0)
+  runAt          DateTime  @default(now())
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5) // exhausted → 'quarantined' + poison Inspector surface
+  timeoutMs      Int       @default(120000) // per-job timeout race (02 §8)
+  heartbeatAt    DateTime? // 90 s stale-heartbeat janitor sweep reclaims the job
+  idempotencyKey String?
+  correlationId  String?
+  claimedBy      String? // worker id — crash recovery reclaims stale claims
+  claimedAt      DateTime?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  lastError      String?
+  resultJson     String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  runs           JobRun[]
+
+  @@unique([type, idempotencyKey]) // hot: exactly-once enqueue (outbox re-dispatch no-ops, §5)
+  @@index([status, runAt, priority]) // hot: THE claim query (ADR-005 UPDATE...RETURNING)
+  @@index([status, heartbeatAt]) // hot: janitor sweep for stale-heartbeat reclamation
+  @@index([correlationId]) // hot: Inspector — trace chain across web→job→agent
+  @@map("job")
+}
+
+model JobRun {
+  id         Int       @id @default(autoincrement()) // monotonic (CONTRACTS C1 exception):
+  //                                                    the Inspector pages attempts in execution order
+  jobId      String
+  job        Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  attempt    Int
+  workerId   String
+  status     String // 'succeeded' | 'failed' | 'timeout' | 'cancelled'
+  errorJson  String? // {kind, message, stack} — Inspector failure detail
+  startedAt  DateTime
+  finishedAt DateTime?
+  durationMs Int?
+
+  @@unique([jobId, attempt]) // one row per attempt; 06 §5.14 query.job reads this
+  @@index([jobId, id]) // hot: attempt history for one job, ordered
+  @@map("job_run")
+}
+
+model ScheduledJob {
+  id          String    @id
+  workspaceId String // A schedule produces workspace-scoped jobs — the morning briefing
+  //                    belongs to a workspace, not to the installation. Added after the
+  //                    engine demo failed on its absence: the scheduler had no way to say
+  //                    which workspace the job it enqueues is for (CONTRACTS C13).
+  name        String    @unique // 'briefing.morning', 'backup.nightly', 'rollup.daily'
+  cronExpr    String // first-party 5-field cron parser in engine
+  jobType     String
+  payloadJson String
+  timezone    String    @default("UTC") // briefings fire in the user's local morning
+  enabled     Boolean   @default(true)
+  catchUp     String    @default("latest") // 'latest'|'all'|'skip' (02 §8) — what to do about
+  //                                          fires missed while the machine was asleep. A laptop
+  //                                          closed for a weekend must not replay 3 briefings.
+  lastRunAt   DateTime?
+  nextRunAt   DateTime
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([enabled, nextRunAt]) // hot: scheduler tick (every 30 s)
+  @@map("scheduled_job")
+}
+
+model AgentRun {
+  id            String            @id
+  workspaceId   String
+  agentKind     String // 'planner'|'curator'|'writer'|'strategy'|...
+  graphName     String // Cortex state graph executed (05 §1.2)
+  graphVersion  Int // graph shape changes invalidate resume — a run may
+  //                    only resume into the graph version it started on
+  status        String // FSM (02 §10 + CONTRACTS C4): 'pending'|'running'
+  //                       |'waiting_approval'|'completed'|'failed'
+  //                       |'cancelled'|'quarantined'
+  goalMd        String // the run's charge, human-readable
+  trigger       String // 'user' | 'schedule' | 'event'
+  triggerRef    String? // event id / scheduled_job name that caused it
+  parentRunId   String? // Chief-of-Staff subagent tree (05 §5.1)
+  parent        AgentRun?         @relation("RunTree", fields: [parentRunId], references: [id])
+  children      AgentRun[]        @relation("RunTree")
+  depth         Int               @default(0) // enforced <= maxDepth (2) by the executor
+  correlationId String?
+  budgetJson    String // {maxTokens, maxMicroUsd, maxSteps, maxWallMs}
+  //                       child runs receive a lease carved from the parent
+  spentJson     String            @default("{}") // {tokens, microUsd, steps, wallMs} — one shape, so
+  //                                                budget checks compare like against like
+  resumeCount   Int               @default(0) // ≥3 ⇒ quarantine (05 §7 poison-run rule)
+  startedAt     DateTime?
+  finishedAt    DateTime?
+  errorJson     String? // {kind, message, nodeKey} — structured for Inspector
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  checkpoints   AgentCheckpoint[]
+  steps         AgentStep[]
+  approvals     ApprovalRequest[]
+  effects       EffectJournal[]
+
+  @@index([workspaceId, status]) // hot: Inspector live-runs panel; approval-gate queue
+  @@index([workspaceId, agentKind, startedAt]) // hot: per-agent history
+  @@index([parentRunId]) // hot: subagent tree expansion in RunTimeline
+  @@map("agent_run")
+}
+
+model AgentCheckpoint {
+  id        String   @id
+  runId     String
+  run       AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  stepIndex Int
+  nodeKey   String // state-graph node executed
+  stateJson String // full Zod-validated state after the step (ADR-010)
+  createdAt DateTime @default(now())
+
+  @@unique([runId, stepIndex]) // hot: resume = max(stepIndex); replay = ordered scan
+  @@map("agent_checkpoint")
+}
+
+model AgentStep {
+  seq         Int       @id @default(autoincrement()) // monotonic (CONTRACTS C1 exception):
+  //                                                     the Inspector streams steps in execution order
+  runId       String
+  run         AgentRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  stepIndex   Int
+  nodeKey     String
+  nodeKind    String // 'llm'|'tool'|'compute'|'branch'|'approval'|'subagent'
+  status      String // 'running'|'succeeded'|'failed'|'skipped'
+  inputJson   String? // tool args / prompt inputs — Inspector detail pane
+  outputJson  String?
+  modelCallId String? // joins the trace when nodeKind='llm'
+  childRunId  String? // joins the child when nodeKind='subagent'
+  errorJson   String?
+  startedAt   DateTime
+  finishedAt  DateTime?
+  durationMs  Int?
+
+  @@unique([runId, stepIndex])
+  @@index([runId, seq]) // hot: RunTimeline ordered replay (05 §7)
+  @@map("agent_step")
+}
+
+model ApprovalRequest {
+  id             String    @id // 05 §3.2; surfaced by 06 §5.10 query.pendingApprovals
+  workspaceId    String //          and rendered by 07 §4 ApprovalGateDialog
+  runId          String
+  run            AgentRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  stepIndex      Int // the approval-gate node that is blocking
+  toolName       String // the act-tool awaiting consent
+  argsJson       String // exactly what will be executed, shown verbatim
+  summaryMd      String // human-readable "here is what I want to do"
+  status         String // FSM (CONTRACTS C4): 'pending'|'granted'|'denied'
+  //                        |'expired'
+  editedArgsJson String? // user may edit before granting (05 §9 worked example)
+  decidedAt      DateTime?
+  decidedBy      String?
+  expiresAt      DateTime // unanswered gates expire rather than pinning a run
+  createdAt      DateTime  @default(now())
+
+  @@unique([runId, stepIndex]) // one gate per node execution
+  @@index([workspaceId, status, createdAt]) // hot: pending-approvals queue
+  @@map("approval_request")
+}
+
+model EffectJournal {
+  id          String    @id // exactly-once semantics for act-tools (05 §1.4 rule 3):
+  runId       String //          'intent' is written in the same transaction as the
+  run         AgentRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  stepIndex   Int //             checkpoint; 'committed' in the same transaction as
+  toolName    String //          the domain mutation. On resume, an 'intent' with no
+  argsHash    String //          'committed' is retried; a 'committed' row is skipped.
+  state       String // 'intent' | 'committed'
+  resultJson  String?
+  committedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@unique([runId, stepIndex]) // the dedup key that makes resume idempotent
+  @@map("effect_journal")
+}
+
+model ModelCall {
+  id            String            @id // slim trace row — kept ~2 years (§7.2)
+  workspaceId   String
+  day           String // 'YYYY-MM-DD' in the workspace timezone — the budget
+  //                       partition key (CONTRACTS C7). Stored, not derived:
+  //                       deriving it from createdAt makes the hot budget
+  //                       index non-sargable and breaks DST-day boundaries.
+  feature       String // 'briefing.morning'|'enrichment.summary'|'chat'|...
+  //                       per-feature caps, so a runaway agent cannot starve
+  //                       the morning briefing
+  tier          String // 'reasoning' | 'standard' | 'fast' (ADR-009)
+  provider      String
+  model         String
+  promptKey     String?
+  promptVersion Int?
+  inputTokens   Int               @default(0)
+  outputTokens  Int               @default(0)
+  estMicroUsd   Int               @default(0) // reservation estimate, written before the network call
+  costMicroUsd  Int               @default(0) // actual, reconciled after (CONTRACTS C2: micro-USD)
+  latencyMs     Int?
+  cacheHit      Boolean           @default(false)
+  status        String // 'reserved'|'ok'|'error'|'timeout'|'over_budget'
+  //                       'reserved' rows older than 10 min are swept to
+  //                       'timeout' and refunded — otherwise a crashed
+  //                       process burns budget until midnight (CONTRACTS C7)
+  errorKind     String?
+  correlationId String?
+  agentRunId    String?
+  jobId         String?
+  createdAt     DateTime          @default(now())
+  payload       ModelCallPayload?
+
+  @@index([day, feature]) // hot: THE budget reservation read (CONTRACTS C7 step 2)
+  @@index([workspaceId, createdAt]) // hot: spend meter, Inspector spend history
+  @@index([status, createdAt]) // hot: stale-reservation janitor sweep
+  @@index([correlationId]) // hot: provenance chain ("why did it recommend this")
+  @@map("model_call")
+}
+
+model ModelBudget {
+  id            String   @id // the authoritative spend counter (CONTRACTS C7).
+  workspaceId   String //        Incremented under BEGIN IMMEDIATE at reservation
+  day           String //        time, so the two processes cannot race past the
+  feature       String //        cap between check and spend.
+  spentMicroUsd Int      @default(0)
+  capMicroUsd   Int // per-feature daily cap; 0 ⇒ inherit workspace default
+  reservedCount Int      @default(0) // outstanding reservations, for janitor reconciliation
+  updatedAt     DateTime @updatedAt
+
+  @@unique([workspaceId, day, feature]) // hot: the reservation upsert target
+  @@map("model_budget")
+}
+
+model ModelResponseCache {
+  key           String    @id // sha256(promptKey@version + canonical input hash)
+  workspaceId   String //          — content-addressed, so identical enrichment of an
+  promptKey     String //          unchanged entity never pays twice (ADR-009)
+  promptVersion Int
+  responseJson  String
+  tokensSaved   Int       @default(0) // cumulative — proves the cache's worth in the Inspector
+  hitCount      Int       @default(0)
+  expiresAt     DateTime // per-feature TTL from the 04 §2 routing table
+  createdAt     DateTime  @default(now())
+  lastHitAt     DateTime?
+
+  @@index([expiresAt]) // hot: TTL eviction sweep
+  @@index([workspaceId, promptKey]) // hot: per-feature cache-efficacy reporting
+  @@map("model_response_cache")
+}
+
+model ModelCallPayload {
+  id           String    @id // fat bodies split out so the trace table stays
+  modelCallId  String    @unique //   scan-fast; 90-day retention (§7.2)
+  requestJson  String // exact rendered prompt — vision principle 8 auditability
+  responseJson String
+  createdAt    DateTime  @default(now())
+  modelCall    ModelCall @relation(fields: [modelCallId], references: [id], onDelete: Cascade)
+
+  @@map("model_call_payload")
+}
+
+model PromptVersion {
+  id          String   @id // registry only — templates are files in the repo
+  key         String //        (ADR-009); this row pins hash for trace joins/evals
+  version     Int
+  contentHash String
+  notes       String?
+  createdAt   DateTime @default(now())
+
+  @@unique([key, version])
+  @@map("prompt_version")
+}
+
+// The ADR-019 Insight contract is stored as TWO tables, not one. `Insight` is the
+// per-entity narrative envelope; `InsightScore` is one row per (entity, kind) so each
+// score carries its own algorithm version and reproducible input snapshot. A single
+// blended row cannot do that — the four scores are computed by four different algorithms
+// at four different times from four different input sets.
+model Insight {
+  id                   String         @id // exactly one per Node — summary/actions/forecast
+  workspaceId          String
+  nodeId               String         @unique
+  nodeRef              Node           @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  summary              String
+  suggestedActionsJson String // [{label, commandKey, argsJson}]
+  forecastJson         String?
+  modelCallId          String? // null ⇒ pure floor (offline / over budget)
+  computedAt           DateTime
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+  scores               InsightScore[]
+
+  @@map("insight")
+}
+
+model InsightScore {
+  id            String   @id // CONTRACTS C6 — the reproducibility record
+  workspaceId   String
+  entityId      String // not necessarily a Node: tasks, goals, deals score too
+  entityType    String
+  insightId     String? // set when the entity is a Node with an envelope
+  insight       Insight? @relation(fields: [insightId], references: [id], onDelete: Cascade)
+  kind          String // 'importance'|'priority'|'risk'|'confidence'
+  floorValue    Float // deterministic algorithmic result (ADR-019 floor)
+  refinedValue  Float? // after LLM refinement; NULL when offline/over budget
+  delta         Float? // refined − floor; |delta| ≤ 15, enforced in the Zod
+  //                       schema itself so a model literally cannot overrule
+  //                       the floor (04 §5)
+  rationale     String? // the model's short justification for the delta
+  algorithm     String // e.g. 'priority@3' — version pinned, not implied
+  inputSnapshot String // JSON: EVERY term and its inputs. NOT NULL, always.
+  //                       Property test (blocking, eval suite): re-running
+  //                       `algorithm` on this snapshot reproduces floorValue
+  //                       bit-for-bit. A hash cannot do this — which is why
+  //                       inputsHash below is an optimisation, never the
+  //                       provenance record.
+  inputsHash    String // skip-recompute optimisation ONLY
+  modelCallId   String? // NULL ⇒ floor-only
+  computedAt    DateTime
+
+  @@unique([entityId, kind]) // one live score per (entity, kind)
+  @@index([workspaceId, kind, refinedValue]) // hot: "top priorities"/"risk flags" selectors
+  @@index([workspaceId, kind, computedAt]) // hot: staleness sweep for recomputation
+  @@map("insight_score")
+}
+
+model ScoreHistory {
+  id            String   @id // append-only; written at most once/day/entity/kind and
+  workspaceId   String //        only on material change (|Δ| ≥ 2) — bounds growth
+  entityId      String
+  entityType    String
+  scoreKind     String // 'importance'|'priority'|'risk'|'confidence'|'health'
+  value         Float
+  algorithm     String
+  inputSnapshot String // full snapshot, not just a hash: a sparkline point the
+  //                       user can click to ask "why was it 82 that day?"
+  modelCallId   String?
+  computedAt    DateTime
+
+  @@index([entityId, scoreKind, computedAt]) // hot: trend sparklines + reproducibility audits
+  @@map("score_history")
+}
+
+model Briefing {
+  id           String    @id
+  workspaceId  String
+  kind         String // 'morning'|'evening'|'weekly'|'monthly'|'quarterly'|'annual'
+  forDate      DateTime // day grain
+  status       String // FSM (CONTRACTS C4): 'scheduled'|'assembling'|'narrating'
+  //                       |'ready'|'viewed'|'archived'
+  //                     CONTRACTS C4 outranks doc 03's ADR-013 set
+  //                       ('pending'|'generating'|'ready'|'opened'|'archived'):
+  //                       assembling and narrating are distinct because the floor
+  //                       layout is renderable before narration exists (ADR-019).
+  sectionsJson String // algorithmic selector output: typed sections, each
+  //                      with evidence refs (nodeIds, eventSeqs, scoreIds)
+  narrativeMd  String? // LLM narration; null ⇒ floor layout rendered (ADR-019)
+  modelCallId  String?
+  generatedAt  DateTime?
+  openedAt     DateTime? // feeds Daily Loop Completion metric; the 'viewed' transition
+  feedback     Int? // −1 | +1 one-keystroke "was this useful?"
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([workspaceId, kind, forDate]) // hot: idempotent generation + "today's briefing" lookup
+  @@map("briefing")
+}
+
+model Recommendation {
+  id           String    @id
+  workspaceId  String
+  kind         String // 'focus_task'|'risk_flag'|'suggested_action'|
+  //                      'agent_proposal'|'review_due'
+  title        String
+  bodyMd       String?
+  nodeId       String? // subject entity
+  briefingId   String? // surfaced inside which briefing, if any
+  evidenceJson String // provenance refs — powers the "why?" affordance
+  score        Float // selector ranking value
+  status       String // FSM (CONTRACTS C4): lifecycle 'proposed' → 'surfaced' →
+  //                       'accepted' | 'snoozed' | 'dismissed' | 'expired'
+  //                     'snoozed' comes from C4 and is absent from doc 03: a
+  //                       recommendation the user defers is not dismissed, and
+  //                       collapsing the two would poison the AGR metric.
+  surfacedAt   DateTime?
+  respondedAt  DateTime?
+  actedAt      DateTime? // acted within 48 h of surfacedAt ⇒ AGR numerator
+  expiresAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([workspaceId, status, surfacedAt]) // hot: active surfaces + AGR 28-day rollup window
+  @@index([nodeId]) // hot: per-entity recommendation history
+  @@map("recommendation")
+}
+
+model Notification {
+  id          Int       @id @default(autoincrement()) // CONTRACTS C1 exception / C10:
+  //                                                     monotonic — this integer IS the SSE event id that
+  //                                                     Last-Event-ID replays from. A cuid2 here would make
+  //                                                     the reconnect protocol unimplementable, and would
+  //                                                     contradict §1.1's own "never order by id" rule while
+  //                                                     both consumers tail this table in id order.
+  workspaceId String
+  channel     String // ws:<wsId>:feed | agent:<runId> | job:<jobId>
+  type        String // 'briefing_ready'|'agent_step'|'risk_flag'|'job_failed'
+  payloadJson String // typed per `type` in packages/events
+  createdAt   DateTime  @default(now())
+  deliveredAt DateTime? // SSE push watermark; partial index in raw SQL (§4.4)
+  readAt      DateTime?
+
+  @@index([channel, id]) // hot: THE tail query — WHERE channel=? AND id > cursor
+  @@index([workspaceId, createdAt]) // hot: notification center, retention sweep
+  @@map("notification")
+}
+
+model AuditEntry {
+  id          String   @id // security/ops audit — NOT domain history (that is the
+  workspaceId String? //        event store, ADR-006). Survives event compaction.
+  actorType   String // 'user' | 'system' | 'agent'
+  action      String // 'auth.unlock'|'settings.changed'|'data.purged'|
+  //                     'budget.overridden'|'backup.created'|'event.redacted'
+  subject     String?
+  detailJson  String?
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt]) // hot: audit browser, chronological
+  @@map("audit_entry")
+}
+
+// Chat persistence. Doc 06 §5.11's chat router and 07 §3.3's palette "Ask AI" mode both
+// read these; they existed in no other doc. Messages are ordinary rows rather than a
+// blob on the conversation so a crashed `web` process leaves a recoverable partial
+// (06 §6: the generator flushes to `partialContent`/`streamSeq` every 500 ms).
+// Conversation is node-backed (§2: `conversation` is in the NodeType union) so a chat
+// where a decision got made is searchable, linkable, and citable like any other node.
+model Conversation {
+  id            String    @id
+  node          Node      @relation(fields: [id], references: [id], onDelete: Cascade)
+  workspaceId   String
+  title         String? // mirrors Node.title; null until the fast tier names it from
+  //                       the first turn, at which point both are written together
+  contextNodeId String? // conversation anchored to an entity, if any
+  lastMessageAt DateTime?
+  messageCount  Int       @default(0) // denormalised: the list view sorts and shows this, and
+  //                                     counting messages per row on every list is the
+  //                                     classic N+1 that makes a chat sidebar feel slow
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  messages      Message[]
+
+  @@index([workspaceId, lastMessageAt]) // hot: conversation list, recency-ordered
+  @@map("conversation")
+}
+
+model Message {
+  id             String       @id
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  streamSeq      Int // ordinal within the conversation
+  role           String // 'user' | 'assistant' | 'system'
+  content        String       @default("") // final text once complete
+  partialContent String? // in-flight text, flushed every 500 ms while streaming
+  partial        Boolean      @default(false) // true ⇒ interrupted; the client offers "resume"
+  modelCallId    String? // joins the trace: tokens, cost, prompt version
+  citationsJson  String? // [{chunkId, nodeId, span}] — every claim traceable (C8)
+  createdAt      DateTime     @default(now())
+
+  @@unique([conversationId, streamSeq]) // hot: ordered transcript read; idempotent stream writes
+  @@map("message")
+}

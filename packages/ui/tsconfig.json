@@ -1,0 +1,25 @@
+{
+  "extends": "@nexus/config/tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+
+    /**
+     * The two deviations from the base config, both forced by this being the only
+     * package that renders.
+     *
+     * `lib` gains DOM: every other package runs headless under Node, so the base
+     * deliberately omits it (a DOM type leaking into the engine would hide a real bug).
+     * Here `window.matchMedia`, `Element`, and the SVG types are the subject matter.
+     *
+     * `jsx: react-jsx` because ADR-015 owns shadcn components, which are .tsx. Node's
+     * strip-only TypeScript loader cannot transform JSX â€” which is fine, because nothing
+     * loads this package through Node: `apps/web` compiles it with Next's bundler and the
+     * tests compile it with esbuild. `apps/engine` is forbidden from importing @nexus/ui
+     * by boundaries.js precisely so that stays true.
+     */
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx"
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
+}

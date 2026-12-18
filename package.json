@@ -1,0 +1,32 @@
+{
+  "name": "nexus",
+  "version": "0.0.0",
+  "private": true,
+  "description": "NEXUS — the local-first AI Operating System for thinking, learning, executing, and building businesses",
+  "packageManager": "pnpm@10.13.1",
+  "engines": {
+    "node": ">=22.11.0"
+  },
+  "scripts": {
+    "postinstall": "node scripts/postinstall.mjs",
+    "nexus": "node scripts/nexus.mjs",
+    "demo": "node apps/engine/src/main.ts demo",
+    "status": "node apps/engine/src/main.ts status",
+    "dev": "pnpm -r --parallel --stream run dev",
+    "build": "pnpm -r --stream run build",
+    "lint": "pnpm -r --stream run lint",
+    "typecheck": "pnpm -r --stream run typecheck",
+    "test": "pnpm -r --stream run test",
+    "test:e2e": "pnpm -r --stream run test:e2e",
+    "verify": "node scripts/verify.mjs",
+    "turbo:build": "turbo run build",
+    "clean": "pnpm -r --stream run clean && rimraf node_modules"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "prettier": "^3.5.3",
+    "rimraf": "^6.0.1",
+    "turbo": "^2.5.3",
+    "typescript": "^5.8.3"
+  }
+}

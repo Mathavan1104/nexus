@@ -1,0 +1,57 @@
+// Minimal mirror of the real schema (docs/03-database-design.md), carrying only what the
+// spike needs to answer its questions: a domain table, the event-store outbox that must
+// commit atomically with it (ADR-006), and the job table whose atomic claim drives the
+// whole job engine (ADR-005).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+// Prisma 7: `url` is no longer permitted here. Connection config lives in
+// prisma.config.ts and the client receives an `adapter` — driver adapters are the
+// primary path now, not a preview feature.
+datasource db {
+  provider = "sqlite"
+}
+
+model Node {
+  id          String   @id
+  workspaceId String
+  type        String
+  title       String
+  version     Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, type])
+  @@map("node")
+}
+
+model EventStore {
+  seq          Int       @id @default(autoincrement())
+  id           String    @unique
+  workspaceId  String
+  type         String
+  payloadJson  String
+  occurredAt   DateTime  @default(now())
+  dispatchedAt DateTime?
+
+  @@index([workspaceId, type])
+  @@map("event_store")
+}
+
+model Job {
+  id             String    @id
+  workspaceId    String
+  type           String
+  payloadJson    String
+  status         String
+  priority       Int       @default(0)
+  runAt          DateTime  @default(now())
+  attempts       Int       @default(0)
+  claimedBy      String?
+  heartbeatAt    DateTime?
+
+  @@index([status, runAt, priority])
+  @@map("job")
+}

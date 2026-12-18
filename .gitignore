@@ -1,0 +1,53 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+.next/
+out/
+*.tsbuildinfo
+**/tsconfig.tsbuildinfo
+
+# turbo
+.turbo/
+
+# test output
+coverage/
+playwright-report/
+test-results/
+
+# NEXUS runtime state — ADR-018: all state lives under ./data/
+# The database is the user's entire life. It must never reach a remote.
+data/
+!data/.gitkeep
+
+# local models (ADR-011 — downloaded once at setup, then fully offline)
+models/
+
+# generated Prisma clients
+**/generated/
+
+# spike scratch databases (the migration is committed; the .db is not)
+spikes/**/*.db
+spikes/**/*.db-wal
+spikes/**/*.db-shm
+
+# logs
+logs/
+*.log
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# editors / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/

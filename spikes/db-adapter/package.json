@@ -1,0 +1,27 @@
+{
+  "name": "@nexus/spike-db-adapter",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "M0 blocking spike: can Prisma and raw better-sqlite3 share one connection with correct transaction interop under WAL? (roadmap M0 item 2)",
+  "scripts": {
+    "generate": "prisma generate",
+    "lint": "echo \"(spike: lint skipped)\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "prisma generate && vitest run",
+    "clean": "rimraf .turbo node_modules generated *.db *.db-wal *.db-shm"
+  },
+  "dependencies": {
+    "@prisma/adapter-better-sqlite3": "^7.8.0",
+    "@prisma/client": "^7.8.0",
+    "better-sqlite3": "^12.11.1"
+  },
+  "devDependencies": {
+    "@nexus/config": "workspace:*",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.15.3",
+    "prisma": "^7.8.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

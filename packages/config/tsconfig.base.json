@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "display": "NEXUS base",
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+
+    /**
+     * Relative imports carry explicit `.ts` extensions.
+     *
+     * Node 24 runs TypeScript directly (type stripping), which removes the build step
+     * entirely — but its resolver is honest: it looks for the file you actually named.
+     * TypeScript's older convention of writing `.js` while meaning `.ts` exists for
+     * bundlers and fails outright under `node src/main.ts`. Naming the real file is both
+     * truthful and what Deno and Node-native projects settled on.
+     *
+     * Requires `noEmit` (every package sets it) — we type-check, we do not transpile.
+     */
+    "allowImportingTsExtensions": true,
+
+    /* ADR-003: strictness is the cheapest insurance a 10-year codebase can buy. */
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "useUnknownInCatchVariables": true,
+    "forceConsistentCasingInFileNames": true,
+
+    "skipLibCheck": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "incremental": true,
+    "composite": false
+  },
+  "exclude": ["node_modules", "dist", ".next", ".turbo"]
+}

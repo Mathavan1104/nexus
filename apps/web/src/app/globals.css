@@ -1,0 +1,70 @@
+@import 'tailwindcss';
+
+/*
+ * The design system's tokens (doc 07 §2), authored once in @nexus/ui and imported here.
+ * Screens read `var(--color-bg-1)` and friends rather than literal colours, so a change
+ * to the ladder or the score ramps propagates everywhere at once.
+ */
+@import '@nexus/ui/tokens.css';
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    background: var(--color-bg-0, oklch(15% 0.01 265));
+    color: var(--color-text-primary, oklch(96% 0.005 265));
+    font-family:
+      ui-sans-serif,
+      system-ui,
+      -apple-system,
+      'Segoe UI',
+      sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    /* Tabular numerals everywhere: this product is full of scores and money, and digits
+       that shift width as they change make a live number look unstable. */
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Focus is never removed, only restyled. A keyboard-first product (doc 07 §3) where
+     focus is invisible is unusable, and `:focus-visible` keeps it out of the way of
+     pointer users. */
+  :focus-visible {
+    outline: 2px solid var(--color-accent, oklch(62% 0.19 275));
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background: color-mix(in oklch, var(--color-accent, oklch(62% 0.19 275)) 35%, transparent);
+  }
+}
+
+@layer utilities {
+  /* The glass recipe is restricted to transient surfaces — palette, dock, peeks, dialogs
+     (doc 07 §2). Applying it to persistent chrome makes text sit on unpredictable
+     backdrops and quietly fails the contrast floor. */
+  .nx-glass {
+    background: color-mix(in oklch, var(--color-bg-2, oklch(21% 0.012 265)) 78%, transparent);
+    backdrop-filter: blur(20px) saturate(140%);
+    border: 1px solid var(--color-border-strong, oklch(32% 0.015 265));
+  }
+
+  .nx-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-strong, oklch(32% 0.015 265)) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,451 @@
+/**
+ * NEXUS design tokens — doc 07 §2.
+ *
+ * Consumed by apps/web as:
+ *
+ *     @import 'tailwindcss';
+ *     @import '@nexus/ui/tokens.css';
+ *
+ * The `@theme` block requires Tailwind v4 to process this file; everything outside it is
+ * plain CSS that survives without a processor.
+ *
+ * Every colour is OKLCH. That is not aesthetics: perceptual uniformity of the L channel
+ * is the mechanism that makes the elevation ladder read as evenly spaced steps and makes
+ * the score ramps survive greyscale and dichromacy (§2.3). Convert these to hex and the
+ * guarantees leave with the notation.
+ *
+ * Dark is `:root`; light is an override on `:root[data-theme='light']`. There is no
+ * `system` value in CSS — the shell resolves the user's "system" preference to an explicit
+ * `data-theme` attribute at boot, so a component is never in an ambiguous theme and the
+ * override never has to be duplicated under a media query.
+ *
+ * The numeric scale values are mirrored in `./tokens.ts`, which is the source components
+ * and charts read (they cannot parse CSS). `tokens.test.ts` measures contrast and ramp
+ * monotonicity from those values, so the constants are the tested artefact and this file
+ * must be kept in step with them.
+ */
+
+@theme {
+  /* ── Background elevation ladder ─────────────────────────────────────────────────
+     0 = app canvas · 1 = panels/sidebar · 2 = cards/tiles/rows · 3 = popovers/menus.
+     Elevation is expressed as a lightness step first and foremost (§2.6): on near-black,
+     a drop shadow reads as nothing, so a card is above a panel because it is lighter. */
+  --color-bg-0: oklch(0.135 0.012 270);
+  --color-bg-1: oklch(0.165 0.013 270);
+  --color-bg-2: oklch(0.195 0.014 270);
+  --color-bg-3: oklch(0.225 0.015 270);
+  --color-bg-hover: oklch(0.24 0.016 270);
+  --color-bg-active: oklch(0.27 0.018 270);
+
+  /* ── Glass ───────────────────────────────────────────────────────────────────────
+     Transient surfaces ONLY: command palette, dock, peeks, dialogs, capture bar (§1.2).
+     Static panels are opaque. Restricting the recipe is what keeps blur cheap, contrast
+     controllable, and the effect special rather than soupy — so the recipe is published
+     as the `.nx-glass-*` classes below and nowhere else. */
+  --glass-tint: oklch(0.195 0.014 270 / 0.72);
+  --glass-tint-heavy: oklch(0.165 0.013 270 / 0.85);
+  --blur-glass-sm: 10px; /* tooltip-scale peeks       */
+  --blur-glass-md: 18px; /* dock, capture bar, dialog */
+  --blur-glass-lg: 28px; /* command palette           */
+  --glass-saturate: 140%;
+
+  /* ── Borders ─────────────────────────────────────────────────────────────────── */
+  --color-border-subtle: oklch(1 0 0 / 0.06);
+  --color-border: oklch(1 0 0 / 0.1);
+  --color-border-strong: oklch(1 0 0 / 0.16);
+  --color-border-focus: var(--color-accent);
+
+  /* ── Text hierarchy ──────────────────────────────────────────────────────────────
+     Contrast against the elevation ladder, measured by src/color.ts (WCAG 2.1 relative
+     luminance) and asserted in tokens.test.ts:
+
+       text-primary    16.8:1 (bg-0) … 14.4:1 (bg-3)   — floor 7:1,   §7
+       text-secondary   8.7:1 (bg-0) …  7.4:1 (bg-3)   — floor 4.5:1, §7
+       text-tertiary    4.7:1 (bg-0) …  4.0:1 (bg-3)   — see below
+
+     text-tertiary clears the 4.5:1 floor on bg-0 and bg-1 only. That is a real limit, not
+     a rounding error: tertiary meta text on a card (bg-2) or a popover (bg-3) measures
+     4.27:1 and 3.99:1 and must use text-secondary instead. The constant
+     TEXT_TERTIARY_MAX_ELEVATION in tokens.ts encodes the rule; the test enforces it.
+     text-disabled is exempt from the floor by WCAG — it is never load-bearing. */
+  --color-text-primary: oklch(0.94 0.005 270);
+  --color-text-secondary: oklch(0.74 0.008 270);
+  --color-text-tertiary: oklch(0.58 0.01 270);
+  --color-text-disabled: oklch(0.42 0.01 270);
+
+  /* ── Accent ──────────────────────────────────────────────────────────────────────
+     Electric indigo, and exactly one accent. Everything AI-active glows this hue, which
+     only works as a signal because nothing else competes for it (§1.1). */
+  --color-accent: oklch(0.7 0.155 278);
+  --color-accent-hover: oklch(0.75 0.165 278);
+  --color-accent-press: oklch(0.64 0.15 278);
+  --color-accent-subtle: oklch(0.7 0.155 278 / 0.14);
+  --color-accent-text: oklch(0.8 0.13 278);
+
+  /* ── Semantic ────────────────────────────────────────────────────────────────────
+     Chroma pulled below light-theme norms so these sit on near-black without vibrating.
+     Each carries a -subtle wash for badge and row fills. */
+  --color-success: oklch(0.74 0.145 160);
+  --color-success-subtle: oklch(0.74 0.145 160 / 0.13);
+  --color-warn: oklch(0.8 0.14 85);
+  --color-warn-subtle: oklch(0.8 0.14 85 / 0.13);
+  --color-danger: oklch(0.68 0.185 25);
+  --color-danger-subtle: oklch(0.68 0.185 25 / 0.13);
+  --color-info: oklch(0.74 0.12 230);
+  --color-info-subtle: oklch(0.74 0.12 230 / 0.13);
+
+  /* ── Score ramps (§2.3) ──────────────────────────────────────────────────────────
+     One rule governs all three: MAGNITUDE encodes as OKLCH lightness, monotonic
+     0.42 → 0.83; DIMENSION encodes as hue family. Lightness alone therefore answers "how
+     much", which is what makes the ramps legible in greyscale, protanopia, and
+     deuteranopia. The three families (violet / cyan / amber-orange) stay mutually
+     distinguishable under both common dichromacies in a way red-vs-green does not.
+
+     Colour is never the sole channel regardless: ScoreRing and ScoreBadge always print
+     the numeral.
+
+     Bands: 1 = 0–19, 2 = 20–39, 3 = 40–59, 4 = 60–79, 5 = 80–100.
+
+     The `-subtle` washes are the ScoreBadge fills. Text on a wash may use the ramp colour
+     itself only from band 4 up (band 3 measures 4.17:1 for importance); below that the
+     numeral is text-primary. `scoreTextColorVar()` implements the rule so no call site
+     has to remember it. */
+
+  /* Importance — violet */
+  --color-imp-1: oklch(0.42 0.02 295);
+  --color-imp-2: oklch(0.52 0.06 295);
+  --color-imp-3: oklch(0.62 0.1 296);
+  --color-imp-4: oklch(0.72 0.14 298);
+  --color-imp-5: oklch(0.83 0.17 300);
+  --color-imp-1-subtle: oklch(0.42 0.02 295 / 0.13);
+  --color-imp-2-subtle: oklch(0.52 0.06 295 / 0.13);
+  --color-imp-3-subtle: oklch(0.62 0.1 296 / 0.13);
+  --color-imp-4-subtle: oklch(0.72 0.14 298 / 0.13);
+  --color-imp-5-subtle: oklch(0.83 0.17 300 / 0.13);
+
+  /* Priority — cyan */
+  --color-pri-1: oklch(0.42 0.02 230);
+  --color-pri-2: oklch(0.53 0.07 225);
+  --color-pri-3: oklch(0.63 0.1 220);
+  --color-pri-4: oklch(0.73 0.12 215);
+  --color-pri-5: oklch(0.84 0.13 210);
+  --color-pri-1-subtle: oklch(0.42 0.02 230 / 0.13);
+  --color-pri-2-subtle: oklch(0.53 0.07 225 / 0.13);
+  --color-pri-3-subtle: oklch(0.63 0.1 220 / 0.13);
+  --color-pri-4-subtle: oklch(0.73 0.12 215 / 0.13);
+  --color-pri-5-subtle: oklch(0.84 0.13 210 / 0.13);
+
+  /* Risk — amber → orange (calm when low, hot when high) */
+  --color-risk-1: oklch(0.42 0.02 70);
+  --color-risk-2: oklch(0.52 0.06 65);
+  --color-risk-3: oklch(0.63 0.1 58);
+  --color-risk-4: oklch(0.74 0.14 50);
+  --color-risk-5: oklch(0.84 0.17 45);
+  --color-risk-1-subtle: oklch(0.42 0.02 70 / 0.13);
+  --color-risk-2-subtle: oklch(0.52 0.06 65 / 0.13);
+  --color-risk-3-subtle: oklch(0.63 0.1 58 / 0.13);
+  --color-risk-4-subtle: oklch(0.74 0.14 50 / 0.13);
+  --color-risk-5-subtle: oklch(0.84 0.17 45 / 0.13);
+
+  /* Confidence is deliberately NOT a ramp. It qualifies a score rather than being one, so
+     it renders as ring dash density (§4 ScoreRing) — a different visual channel entirely,
+     which is what stops "low confidence" reading as "low score". */
+
+  /* ── Typography (§2.4) ───────────────────────────────────────────────────────────
+     Self-hosted via next/font/local in apps/web (ADR-015: no runtime font fetches). The
+     family names below are what next/font is configured to expose. */
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 0.875rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-md: 1rem;
+  --text-md--line-height: 1.5rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.625rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.875rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.125rem;
+  --text-3xl: 2.125rem;
+  --text-3xl--line-height: 2.5rem;
+
+  --font-weight-body: 400;
+  --font-weight-ui: 450;
+  --font-weight-emphasis: 500;
+  --font-weight-heading: 560;
+  --font-weight-hero: 650;
+
+  /* ── Spacing & radius (§2.5) ─────────────────────────────────────────────────── */
+  --spacing: 0.25rem;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  /* ── Elevation effects (§2.6) ────────────────────────────────────────────────────
+     Edge light is the Linear trick: an inset 1px top highlight simulating overhead light.
+     Ambient shadow is for overlays only, so glass visibly floats. Glow is reserved for
+     liveness — if it glows, the machine is doing something right now. */
+  --shadow-edge-light: inset 0 1px 0 oklch(1 0 0 / 0.05);
+  --shadow-overlay: 0 16px 48px oklch(0 0 0 / 0.5), 0 2px 8px oklch(0 0 0 / 0.35);
+  --shadow-focus: 0 0 0 2px var(--color-bg-0), 0 0 0 4px var(--color-accent);
+  --glow-live: 0 0 0 1px var(--color-accent), 0 0 12px oklch(0.7 0.155 278 / 0.35);
+
+  /* ── Motion (§2.8) ───────────────────────────────────────────────────────────────
+     Nothing bounces (overshoot ≤ 1%); transforms and opacity only. Reduced-motion
+     overrides live below and are mirrored in tokens.ts. */
+  --duration-instant: 80ms; /* hover states, key highlights      */
+  --duration-fast: 120ms; /* fades, palette open, row selects  */
+  --duration-base: 180ms; /* dialogs, peeks, dock expand       */
+  --duration-slow: 240ms; /* panel slides, layout shifts       */
+  --duration-deliberate: 320ms; /* celebration, review-card flips    */
+  --duration-fade: 120ms; /* the universal reduced-motion swap */
+
+  --ease-out: cubic-bezier(0.25, 1, 0.5, 1); /* default: fast start, soft land  */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1); /* moving between positions        */
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1); /* leaving surfaces — get out fast */
+
+  /* Composite motion tokens. A transform-driven effect reads its own token so the
+     reduced-motion block can cut it to 0ms without shortening ordinary fades to nothing:
+     the correct reduced-motion answer for a fade is "shorter", for a sweep it is "don't". */
+  --motion-sweep-duration: var(--duration-slow); /* ScoreRing arc on value change */
+  --motion-pulse-duration: 2000ms; /* agent liveness ring           */
+  --motion-shimmer-duration: 1800ms; /* skeletons                     */
+  --motion-transform-scale: 1; /* multiplier: 0 disables travel */
+}
+
+/* ── Light theme (§2.7) ────────────────────────────────────────────────────────────
+   "Paper terminal", not inverted dark. Cards cannot go darker than a white canvas, so the
+   canvas is tinted and the raised surfaces stay white; borders carry more of the elevation
+   load because the edge-light trick does not exist against white.
+
+   The ramps invert lightness (0.75 → 0.35) keeping hue and chroma, so "more" stays
+   "more saturated and darker" — monotonic in the opposite direction, same guarantee. */
+:root[data-theme='light'] {
+  --color-bg-0: oklch(0.975 0.004 270);
+  --color-bg-1: oklch(1 0 0);
+  --color-bg-2: oklch(1 0 0);
+  --color-bg-3: oklch(1 0 0);
+  --color-bg-hover: oklch(0.96 0.004 270);
+  --color-bg-active: oklch(0.93 0.005 270);
+
+  --glass-tint: oklch(1 0 0 / 0.72);
+  --glass-tint-heavy: oklch(1 0 0 / 0.9);
+
+  --color-border-subtle: oklch(0 0 0 / 0.06);
+  --color-border: oklch(0 0 0 / 0.1);
+  --color-border-strong: oklch(0 0 0 / 0.18);
+
+  --color-text-primary: oklch(0.22 0.01 270);
+  --color-text-secondary: oklch(0.45 0.01 270);
+  --color-text-tertiary: oklch(0.58 0.01 270);
+  --color-text-disabled: oklch(0.7 0.01 270);
+
+  --color-accent: oklch(0.56 0.19 278); /* darkened to clear 4.5:1 on white */
+  --color-accent-hover: oklch(0.51 0.19 278);
+  --color-accent-press: oklch(0.46 0.18 278);
+  --color-accent-subtle: oklch(0.56 0.19 278 / 0.12);
+  --color-accent-text: oklch(0.5 0.19 278);
+
+  --color-success: oklch(0.52 0.14 160);
+  --color-success-subtle: oklch(0.52 0.14 160 / 0.12);
+  --color-warn: oklch(0.58 0.13 85);
+  --color-warn-subtle: oklch(0.58 0.13 85 / 0.12);
+  --color-danger: oklch(0.53 0.19 25);
+  --color-danger-subtle: oklch(0.53 0.19 25 / 0.12);
+  --color-info: oklch(0.53 0.12 230);
+  --color-info-subtle: oklch(0.53 0.12 230 / 0.12);
+
+  --color-imp-1: oklch(0.75 0.02 295);
+  --color-imp-2: oklch(0.65 0.06 295);
+  --color-imp-3: oklch(0.55 0.1 296);
+  --color-imp-4: oklch(0.45 0.14 298);
+  --color-imp-5: oklch(0.35 0.17 300);
+  --color-imp-1-subtle: oklch(0.75 0.02 295 / 0.13);
+  --color-imp-2-subtle: oklch(0.65 0.06 295 / 0.13);
+  --color-imp-3-subtle: oklch(0.55 0.1 296 / 0.13);
+  --color-imp-4-subtle: oklch(0.45 0.14 298 / 0.13);
+  --color-imp-5-subtle: oklch(0.35 0.17 300 / 0.13);
+
+  --color-pri-1: oklch(0.75 0.02 230);
+  --color-pri-2: oklch(0.65 0.07 225);
+  --color-pri-3: oklch(0.55 0.1 220);
+  --color-pri-4: oklch(0.45 0.12 215);
+  --color-pri-5: oklch(0.35 0.13 210);
+  --color-pri-1-subtle: oklch(0.75 0.02 230 / 0.13);
+  --color-pri-2-subtle: oklch(0.65 0.07 225 / 0.13);
+  --color-pri-3-subtle: oklch(0.55 0.1 220 / 0.13);
+  --color-pri-4-subtle: oklch(0.45 0.12 215 / 0.13);
+  --color-pri-5-subtle: oklch(0.35 0.13 210 / 0.13);
+
+  --color-risk-1: oklch(0.75 0.02 70);
+  --color-risk-2: oklch(0.65 0.06 65);
+  --color-risk-3: oklch(0.55 0.1 58);
+  --color-risk-4: oklch(0.45 0.14 50);
+  --color-risk-5: oklch(0.35 0.17 45);
+  --color-risk-1-subtle: oklch(0.75 0.02 70 / 0.13);
+  --color-risk-2-subtle: oklch(0.65 0.06 65 / 0.13);
+  --color-risk-3-subtle: oklch(0.55 0.1 58 / 0.13);
+  --color-risk-4-subtle: oklch(0.45 0.14 50 / 0.13);
+  --color-risk-5-subtle: oklch(0.35 0.17 45 / 0.13);
+
+  --shadow-edge-light: inset 0 1px 0 oklch(1 0 0 / 0.6);
+  --shadow-overlay: 0 16px 48px oklch(0 0 0 / 0.14), 0 2px 8px oklch(0 0 0 / 0.08);
+  --glow-live: 0 0 0 1px var(--color-accent), 0 0 12px oklch(0.56 0.19 278 / 0.25);
+}
+
+/* ── Reduced motion (§7) ───────────────────────────────────────────────────────────
+   Every spring and transform becomes a 120ms opacity fade; sweeps, pulses, and shimmers
+   become static state changes. Two triggers, one behaviour: the OS preference, and the
+   Settings override (`data-motion="reduced"` on :root) — because a user who wants motion
+   off in this app should not have to change an OS setting to get it. `useMotionSafe()`
+   in motion.ts reads both, so JS-driven animation and CSS-driven animation agree.
+
+   Note the asymmetry: fades shorten to 120ms, travel is cut to 0ms. A shortened sweep is
+   still a sweep, and the point is to remove the movement, not to speed it up. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-instant: 0ms;
+    --duration-fast: var(--duration-fade);
+    --duration-base: var(--duration-fade);
+    --duration-slow: var(--duration-fade);
+    --duration-deliberate: var(--duration-fade);
+    --ease-out: linear;
+    --ease-in-out: linear;
+    --ease-exit: linear;
+    --motion-sweep-duration: 0ms;
+    --motion-pulse-duration: 0ms;
+    --motion-shimmer-duration: 0ms;
+    --motion-transform-scale: 0;
+  }
+}
+
+:root[data-motion='reduced'] {
+  --duration-instant: 0ms;
+  --duration-fast: var(--duration-fade);
+  --duration-base: var(--duration-fade);
+  --duration-slow: var(--duration-fade);
+  --duration-deliberate: var(--duration-fade);
+  --ease-out: linear;
+  --ease-in-out: linear;
+  --ease-exit: linear;
+  --motion-sweep-duration: 0ms;
+  --motion-pulse-duration: 0ms;
+  --motion-shimmer-duration: 0ms;
+  --motion-transform-scale: 0;
+}
+
+/* An explicit "full motion" override has to be able to win back from the media query,
+   which is why it is a selector and not merely the absence of one. */
+:root[data-motion='full'] {
+  --duration-instant: 80ms;
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 240ms;
+  --duration-deliberate: 320ms;
+  --ease-out: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --motion-sweep-duration: var(--duration-slow);
+  --motion-pulse-duration: 2000ms;
+  --motion-shimmer-duration: 1800ms;
+  --motion-transform-scale: 1;
+}
+
+/* ── The glass recipe ──────────────────────────────────────────────────────────────
+   Published as three classes and nowhere else, so "glass is for the transient" is a rule
+   with a checkable footprint: grep for .nx-glass and every use is visible. Text-bearing
+   regions inside glass sit on .nx-glass-text-wash to hold the §7 contrast floor over an
+   unpredictable backdrop. */
+.nx-glass-sm,
+.nx-glass-md,
+.nx-glass-lg {
+  background: var(--glass-tint);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-edge-light), var(--shadow-overlay);
+}
+
+.nx-glass-sm {
+  backdrop-filter: blur(var(--blur-glass-sm)) saturate(var(--glass-saturate));
+  border-radius: var(--radius-lg);
+}
+
+.nx-glass-md {
+  backdrop-filter: blur(var(--blur-glass-md)) saturate(var(--glass-saturate));
+  border-radius: var(--radius-lg);
+}
+
+.nx-glass-lg {
+  backdrop-filter: blur(var(--blur-glass-lg)) saturate(var(--glass-saturate));
+  border-radius: var(--radius-xl);
+}
+
+.nx-glass-text-wash {
+  background: var(--glass-tint-heavy);
+}
+
+/* Layout must never depend on blur existing. Where backdrop-filter is unavailable the
+   surface goes fully opaque at bg-3 rather than staying translucent — a translucent
+   surface with no blur is the one outcome that fails the contrast floor outright. */
+@supports not (backdrop-filter: blur(1px)) {
+  .nx-glass-sm,
+  .nx-glass-md,
+  .nx-glass-lg {
+    background: var(--color-bg-3);
+  }
+
+  .nx-glass-text-wash {
+    background: transparent;
+  }
+}
+
+/* Focus is never suppressed (§7): 2px accent outline at 2px offset, on :focus-visible. */
+.nx-focusable:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Tabular numerals are non-negotiable on data surfaces — a column of figures that shifts
+   width as digits change is the difference between a terminal and a website. */
+.nx-tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum', 'cv10';
+}
+
+@keyframes nx-pulse-ring {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* The only ambient animation in the product: the 1px accent ring on a running agent.
+   At 0ms duration (reduced motion) the animation is inert and the ring stays solid, which
+   is exactly the specified fallback — a solid ring plus the word "running". */
+.nx-pulse-live {
+  animation: nx-pulse-ring var(--motion-pulse-duration) var(--ease-in-out) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-pulse-live {
+    animation: none;
+  }
+}
+
+:root[data-motion='reduced'] .nx-pulse-live {
+  animation: none;
+}
